@@ -96,7 +96,6 @@ jobs:
             mvn: mvn --errors --show-version --batch-mode --no-transfer-progress
 
     env:
-      P9_OUT: ${{ runner.temp }}/p9-verify
       MVN_CMD: ${{ matrix.mvn }}
       FAIL_SHA: ${{ matrix.fail_sha }}
       FIX_SHA: ${{ matrix.fix_sha }}
@@ -123,8 +122,10 @@ jobs:
           java-version: ${{ matrix.java }}
           distribution: ${{ matrix.distribution }}
 
+      # Scratch dir for the logs (outside the checkout, so git clean cannot touch it).
       - name: Toolchain
         run: |
+          P9_OUT="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/p9-verify"
           mkdir -p "$P9_OUT"
           {
             echo "repo=${{ matrix.repo }}"
@@ -138,11 +139,13 @@ jobs:
             git log -1 --format='HEAD=%H %cI %s'
           } 2>&1 | tee "$P9_OUT/toolchain.txt"
 
-      # fail build: upstream shell is bash on Linux/macOS, pwsh on Windows.
+      # fail build. Upstream shell is bash on Linux/macOS and pwsh on Windows;
+      # both variants run the same Maven command.
       - name: Build at fail_sha
         if: runner.os != 'Windows'
         run: |
           set +e
+          P9_OUT="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/p9-verify"
           git log -1 --format='HEAD=%H'
           echo "+ $MVN_CMD"
           $MVN_CMD 2>&1 | tee "$P9_OUT/fail.log"
@@ -156,13 +159,15 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
+          $out = Join-Path $env:RUNNER_TEMP 'p9-verify'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
           git log -1 --format='HEAD=%H'
           $cmd, $argstr = $env:MVN_CMD -split ' ', 2
           $mvnArgs = $argstr -split ' '
           Write-Host "+ $env:MVN_CMD"
-          & $cmd @mvnArgs 2>&1 | Tee-Object -FilePath (Join-Path $env:P9_OUT 'fail.log')
+          & $cmd @mvnArgs 2>&1 | Tee-Object -FilePath (Join-Path $out 'fail.log')
           $code = $LASTEXITCODE
-          Set-Content -Path (Join-Path $env:P9_OUT 'fail.exit') -Value $code
+          Set-Content -Path (Join-Path $out 'fail.exit') -Value $code
           Write-Host "P9_FAIL_EXIT=$code"
           exit 0
 
@@ -179,6 +184,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           set +e
+          P9_OUT="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/p9-verify"
           git log -1 --format='HEAD=%H'
           echo "+ $MVN_CMD"
           $MVN_CMD 2>&1 | tee "$P9_OUT/fix.log"
@@ -192,19 +198,22 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
+          $out = Join-Path $env:RUNNER_TEMP 'p9-verify'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
           git log -1 --format='HEAD=%H'
           $cmd, $argstr = $env:MVN_CMD -split ' ', 2
           $mvnArgs = $argstr -split ' '
           Write-Host "+ $env:MVN_CMD"
-          & $cmd @mvnArgs 2>&1 | Tee-Object -FilePath (Join-Path $env:P9_OUT 'fix.log')
+          & $cmd @mvnArgs 2>&1 | Tee-Object -FilePath (Join-Path $out 'fix.log')
           $code = $LASTEXITCODE
-          Set-Content -Path (Join-Path $env:P9_OUT 'fix.exit') -Value $code
+          Set-Content -Path (Join-Path $out 'fix.exit') -Value $code
           Write-Host "P9_FIX_EXIT=$code"
           exit 0
 
       - name: Result
         if: always()
         run: |
+          P9_OUT="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/p9-verify"
           f=$(cat "$P9_OUT/fail.exit" 2>/dev/null || echo NA)
           x=$(cat "$P9_OUT/fix.exit" 2>/dev/null || echo NA)
           echo "P9_RESULT id=${{ matrix.id }} repo=${{ matrix.repo }} check_name='${{ matrix.check_name }}' fail_exit=$f fix_exit=$x"

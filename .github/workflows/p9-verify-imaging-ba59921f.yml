@@ -1,0 +1,130 @@
+# P9 supplementary verification. This is NOT part of the 5-candidate run 46029281904.
+#
+# apache/commons-imaging "build (macos-latest, 21, false)" replayed with the PR #552
+# follow-up commit ba59921f (child of fail_sha 5b64d808) as fix_sha, instead of
+# ca8506fa (a dependabot commit on master; that pair was marked INVALID_PAIR).
+#
+# runs-on / java-version / distribution / "mvn ..." are copied from
+# apache/commons-imaging/.github/workflows/maven.yml at fail_sha (identical at ba59921f).
+# No secrets are used. fail.log and fix.log are uploaded as one artifact.
+name: p9-verify-imaging-ba59921f
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: p9-5b-imaging-ba59921f apache/commons-imaging build (macos-latest, 21, false)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      MVN_CMD: mvn --errors --show-version --batch-mode --no-transfer-progress
+      FAIL_SHA: 5b64d8084ad6881d062a5f9c2f6766ddbb8a8399
+      FIX_SHA: ba59921fde3aeaf13ba99e202c9bd5094af864d0
+    steps:
+      # Same as the upstream job step.
+      - name: Prepare git
+        run: |-
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - name: Checkout fail_sha
+        uses: actions/checkout@v4
+        with:
+          repository: apache/commons-imaging
+          ref: 5b64d8084ad6881d062a5f9c2f6766ddbb8a8399
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+
+      # Scratch dir for the logs (outside the checkout, so git clean cannot touch it).
+      - name: Toolchain
+        run: |
+          P9_OUT="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/p9-verify"
+          mkdir -p "$P9_OUT"
+          {
+            echo "repo=apache/commons-imaging"
+            echo "check_name=build (macos-latest, 21, false)"
+            echo "runs_on=macos-latest"
+            echo "java=21 distribution=temurin"
+            echo "mvn_cmd=$MVN_CMD"
+            echo "fail_sha=$FAIL_SHA"
+            echo "fix_sha=$FIX_SHA"
+            mvn --version
+            git log -1 --format='HEAD=%H %cI %s'
+          } 2>&1 | tee "$P9_OUT/toolchain.txt"
+
+      # fail build (upstream shell: bash on macOS).
+      - name: Build at fail_sha
+        run: |
+          set +e
+          P9_OUT="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/p9-verify"
+          git log -1 --format='HEAD=%H'
+          echo "+ $MVN_CMD"
+          $MVN_CMD 2>&1 | tee "$P9_OUT/fail.log"
+          code=${PIPESTATUS[0]}
+          echo "$code" > "$P9_OUT/fail.exit"
+          echo "P9_FAIL_EXIT=$code"
+          exit 0
+
+      - name: Checkout fix_sha
+        run: |
+          git checkout "$FIX_SHA"
+          # Drop fail-build outputs so the fix build sees the same tree as a fresh checkout.
+          git clean -ffd -x
+          git log -1 --format='HEAD=%H %cI %s'
+          echo "untracked/ignored files left: $(git status --porcelain --ignored | wc -l)"
+
+      # fix build: same Maven command as above.
+      - name: Build at fix_sha
+        run: |
+          set +e
+          P9_OUT="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/p9-verify"
+          git log -1 --format='HEAD=%H'
+          echo "+ $MVN_CMD"
+          $MVN_CMD 2>&1 | tee "$P9_OUT/fix.log"
+          code=${PIPESTATUS[0]}
+          echo "$code" > "$P9_OUT/fix.exit"
+          echo "P9_FIX_EXIT=$code"
+          exit 0
+
+      - name: Result
+        if: always()
+        run: |
+          P9_OUT="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/p9-verify"
+          f=$(cat "$P9_OUT/fail.exit" 2>/dev/null || echo NA)
+          x=$(cat "$P9_OUT/fix.exit" 2>/dev/null || echo NA)
+          echo "P9_RESULT id=5b-imaging-ba59921f repo=apache/commons-imaging check_name='build (macos-latest, 21, false)' fail_exit=$f fix_exit=$x"
+          {
+            echo "## apache/commons-imaging build (macos-latest, 21, false) - fix_sha = PR #552 follow-up commit"
+            echo ""
+            echo "| field | value |"
+            echo "|---|---|"
+            echo "| runs-on | macos-latest |"
+            echo "| JDK | temurin 21 |"
+            echo "| command | \`$MVN_CMD\` |"
+            echo "| fail_sha | $FAIL_SHA |"
+            echo "| fix_sha | $FIX_SHA |"
+            echo "| fail_exit | $f |"
+            echo "| fix_exit | $x |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload fail.log / fix.log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p9-5b-imaging-ba59921f
+          path: ${{ runner.temp }}/p9-verify/*
+          if-no-files-found: warn

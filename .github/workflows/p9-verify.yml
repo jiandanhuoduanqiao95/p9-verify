@@ -1,0 +1,231 @@
+# P9 CHECK-RUN BUILD candidate verification: mechanical fail -> pass replay.
+#
+# Per candidate (upstream job "<check_name>" of <repo> at fail_sha):
+#   checkout fail_sha -> upstream JDK -> upstream "mvn ..."   => fail_exit
+#   checkout fix_sha  -> same "mvn ..."                        => fix_exit
+#
+# runs-on / java-version / distribution / "mvn ..." are copied from
+# <repo>/.github/workflows/maven.yml at fail_sha. No secrets are used.
+# fail.log and fix.log are uploaded as one artifact per candidate.
+name: p9-verify
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: p9-${{ matrix.id }} ${{ matrix.repo }} ${{ matrix.check_name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          # 1. maven.yml@089f9045: job "build", matrix java=25 experimental=false
+          - id: 1-codec-ubuntu-25
+            repo: apache/commons-codec
+            check_name: 'build (25, false)'
+            fail_sha: 089f90450fd1f8acafad3fe626b9e9425aff5a3c
+            fix_sha: 54b7ad9d0406800cd54b213ea67a24311a32d2bf
+            os: ubuntu-latest
+            java: '25'
+            distribution: temurin
+            prepare_git: false
+            # upstream step "Build with Maven"
+            mvn: mvn --errors --show-version --batch-mode --no-transfer-progress
+
+          # 2. maven.yml@2fabdf6c: job "build", matrix os=ubuntu-latest java=21 experimental=false
+          - id: 2-io-ubuntu-21
+            repo: apache/commons-io
+            check_name: 'build (ubuntu-latest, 21, false)'
+            fail_sha: 2fabdf6c4144dd4489d0a37f4feca609c90e1843
+            fix_sha: f943c387cd359a95e9fbe54c88d8d036384b4c9f
+            os: ubuntu-latest
+            java: '21'
+            distribution: temurin
+            prepare_git: false
+            # upstream step "Build with Maven" (if: !matrix.experimental)
+            mvn: mvn --errors --show-version --batch-mode --no-transfer-progress -DtrimStackTrace=false
+
+          # 3. maven.yml@7c46d69b: job "build", matrix os=windows-latest java=25 experimental=false
+          - id: 3-io-windows-25
+            repo: apache/commons-io
+            check_name: 'build (windows-latest, 25, false)'
+            fail_sha: 7c46d69b6e6c5c73ae24af6eb283929aab5b8514
+            fix_sha: ee5079b8c4d6029872196e9a5dc1abac399aa40b
+            os: windows-latest
+            java: '25'
+            distribution: temurin
+            prepare_git: false
+            # upstream step "Build with Maven" (if: !matrix.experimental)
+            mvn: mvn --errors --show-version --batch-mode --no-transfer-progress -DtrimStackTrace=false
+
+          # 4. maven.yml@adc2e691: job "build", matrix os=macos-latest java=17 experimental=false
+          - id: 4-lang-macos-17
+            repo: apache/commons-lang
+            check_name: 'build (macos-latest, 17, false)'
+            fail_sha: adc2e69162ba6bb4ddaf356a5ebc502cfceda2f0
+            fix_sha: ef7586831c7842c97ad4be8693ddef6f94bb8b64
+            os: macos-latest
+            java: '17'
+            distribution: temurin
+            prepare_git: false
+            # upstream step "Build with Maven"
+            mvn: mvn --errors --show-version --batch-mode --no-transfer-progress -Ddoclint=all
+
+          # 5. maven.yml@5b64d808: job "build", matrix os=macos-latest java=21 experimental=false
+          - id: 5-imaging-macos-21
+            repo: apache/commons-imaging
+            check_name: 'build (macos-latest, 21, false)'
+            fail_sha: 5b64d8084ad6881d062a5f9c2f6766ddbb8a8399
+            fix_sha: ca8506fa20a1fe8fb5594e8177d2008e0b9a27b4
+            os: macos-latest
+            java: '21'
+            distribution: temurin
+            # upstream job has a "Prepare git" step before checkout
+            prepare_git: true
+            # upstream step "Build with Maven"
+            mvn: mvn --errors --show-version --batch-mode --no-transfer-progress
+
+    env:
+      P9_OUT: ${{ runner.temp }}/p9-verify
+      MVN_CMD: ${{ matrix.mvn }}
+      FAIL_SHA: ${{ matrix.fail_sha }}
+      FIX_SHA: ${{ matrix.fix_sha }}
+
+    steps:
+      # Same as the upstream job step (commons-imaging only).
+      - name: Prepare git
+        if: matrix.prepare_git
+        run: |-
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - name: Checkout fail_sha
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.fail_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up JDK ${{ matrix.java }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ matrix.java }}
+          distribution: ${{ matrix.distribution }}
+
+      - name: Toolchain
+        run: |
+          mkdir -p "$P9_OUT"
+          {
+            echo "repo=${{ matrix.repo }}"
+            echo "check_name=${{ matrix.check_name }}"
+            echo "runs_on=${{ matrix.os }}"
+            echo "java=${{ matrix.java }} distribution=${{ matrix.distribution }}"
+            echo "mvn_cmd=$MVN_CMD"
+            echo "fail_sha=$FAIL_SHA"
+            echo "fix_sha=$FIX_SHA"
+            mvn --version
+            git log -1 --format='HEAD=%H %cI %s'
+          } 2>&1 | tee "$P9_OUT/toolchain.txt"
+
+      # fail build: upstream shell is bash on Linux/macOS, pwsh on Windows.
+      - name: Build at fail_sha
+        if: runner.os != 'Windows'
+        run: |
+          set +e
+          git log -1 --format='HEAD=%H'
+          echo "+ $MVN_CMD"
+          $MVN_CMD 2>&1 | tee "$P9_OUT/fail.log"
+          code=${PIPESTATUS[0]}
+          echo "$code" > "$P9_OUT/fail.exit"
+          echo "P9_FAIL_EXIT=$code"
+          exit 0
+
+      - name: Build at fail_sha
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          git log -1 --format='HEAD=%H'
+          $cmd, $argstr = $env:MVN_CMD -split ' ', 2
+          $mvnArgs = $argstr -split ' '
+          Write-Host "+ $env:MVN_CMD"
+          & $cmd @mvnArgs 2>&1 | Tee-Object -FilePath (Join-Path $env:P9_OUT 'fail.log')
+          $code = $LASTEXITCODE
+          Set-Content -Path (Join-Path $env:P9_OUT 'fail.exit') -Value $code
+          Write-Host "P9_FAIL_EXIT=$code"
+          exit 0
+
+      - name: Checkout fix_sha
+        run: |
+          git checkout "$FIX_SHA"
+          # Drop fail-build outputs so the fix build sees the same tree as a fresh checkout.
+          git clean -ffd -x
+          git log -1 --format='HEAD=%H %cI %s'
+          echo "untracked/ignored files left: $(git status --porcelain --ignored | wc -l)"
+
+      # fix build: same Maven command as above.
+      - name: Build at fix_sha
+        if: runner.os != 'Windows'
+        run: |
+          set +e
+          git log -1 --format='HEAD=%H'
+          echo "+ $MVN_CMD"
+          $MVN_CMD 2>&1 | tee "$P9_OUT/fix.log"
+          code=${PIPESTATUS[0]}
+          echo "$code" > "$P9_OUT/fix.exit"
+          echo "P9_FIX_EXIT=$code"
+          exit 0
+
+      - name: Build at fix_sha
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          git log -1 --format='HEAD=%H'
+          $cmd, $argstr = $env:MVN_CMD -split ' ', 2
+          $mvnArgs = $argstr -split ' '
+          Write-Host "+ $env:MVN_CMD"
+          & $cmd @mvnArgs 2>&1 | Tee-Object -FilePath (Join-Path $env:P9_OUT 'fix.log')
+          $code = $LASTEXITCODE
+          Set-Content -Path (Join-Path $env:P9_OUT 'fix.exit') -Value $code
+          Write-Host "P9_FIX_EXIT=$code"
+          exit 0
+
+      - name: Result
+        if: always()
+        run: |
+          f=$(cat "$P9_OUT/fail.exit" 2>/dev/null || echo NA)
+          x=$(cat "$P9_OUT/fix.exit" 2>/dev/null || echo NA)
+          echo "P9_RESULT id=${{ matrix.id }} repo=${{ matrix.repo }} check_name='${{ matrix.check_name }}' fail_exit=$f fix_exit=$x"
+          {
+            echo "## ${{ matrix.repo }} ${{ matrix.check_name }}"
+            echo ""
+            echo "| field | value |"
+            echo "|---|---|"
+            echo "| runs-on | ${{ matrix.os }} |"
+            echo "| JDK | ${{ matrix.distribution }} ${{ matrix.java }} |"
+            echo "| command | \`$MVN_CMD\` |"
+            echo "| fail_sha | $FAIL_SHA |"
+            echo "| fix_sha | $FIX_SHA |"
+            echo "| fail_exit | $f |"
+            echo "| fix_exit | $x |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload fail.log / fix.log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p9-${{ matrix.id }}
+          path: ${{ runner.temp }}/p9-verify/*
+          if-no-files-found: warn
